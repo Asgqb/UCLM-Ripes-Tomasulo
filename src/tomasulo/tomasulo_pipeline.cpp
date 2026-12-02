@@ -135,7 +135,9 @@ bool ReorderBuffer::add(const RiscVOp& op) {
     }
 
     if (auto address = op.addr()) {
-        if (addressesLoaded.find(*address) != addressesLoaded.end()) {
+        // Loads can share an address. Stores still wait for earlier loads.
+        if (op.isStore() &&
+            addressesLoaded.find(*address) != addressesLoaded.end()) {
             dataMemoryConflictDelays++;
             return false;
         }
@@ -340,7 +342,10 @@ void ReorderBuffer::tick(std::uint64_t /*cycle*/) {
     for (const auto& [index, op] : getAllInStage(Stage::commit())) {
         if (auto address = op.addr()) {
             if (op.isLoad()) {
-                addressesLoaded.erase(*address);
+                const auto load = addressesLoaded.find(*address);
+                if (load != addressesLoaded.end()) {
+                    addressesLoaded.erase(load);
+                }
             } else {
                 addressesStored.erase(*address);
             }

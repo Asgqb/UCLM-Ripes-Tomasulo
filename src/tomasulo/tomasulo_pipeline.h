@@ -86,7 +86,7 @@ private:
     std::map<std::string, std::size_t> registerMapping;
 
     std::set<std::uint64_t> addressesStored;
-    std::set<std::uint64_t> addressesLoaded;
+    std::multiset<std::uint64_t> addressesLoaded;
 
     std::map<FunctionalUnit, std::size_t> availableReservationStations;
 
