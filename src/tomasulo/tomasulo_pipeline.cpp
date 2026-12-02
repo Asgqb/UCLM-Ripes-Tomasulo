@@ -144,16 +144,20 @@ bool ReorderBuffer::add(const RiscVOp& op) {
 
     availableReservationStations[unit]--;
 
-    if (auto dst = op.dst()) {
-        Register dstReg = dst->asReg();
-        registerMapping[dstReg.toString()] = static_cast<std::uint64_t>(head);
-    }
-
+    // Read the source tags before installing this instruction as a producer.
     entries[head] = ReorderBufferEntry{
         issueCount,
         op,
-        Stage::issue()
+        Stage::issue(),
+        producerFor(op.src1()),
+        producerFor(op.src2())
     };
+    if (const auto dst = op.dst()) {
+        const auto reg = dst->asReg().toString();
+        if (reg != "x0") {
+            registerMapping[reg] = issueCount;
+        }
+    }
 
     head = (head + 1) % size;
     entriesUsed++;
@@ -224,6 +228,17 @@ bool ReorderBuffer::allPreviousCommitted(std::size_t index) const {
     return true;
 }
 
+bool ReorderBuffer::hasOlderStoreAt(std::size_t index, std::uint64_t address) const {
+    for (std::size_t slot = tail; slot != index; slot = (slot + 1) % size) {
+        const auto& older = entries[slot];
+        if (older && older->stage.kind != StageKind::Commit &&
+            older->op.isStore() && older->op.addr() == address) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool ReorderBuffer::writeToCdb(std::size_t index) {
     if (index >= entries.size()) {
         return false;
@@ -243,6 +258,7 @@ bool ReorderBuffer::writeToCdb(std::size_t index) {
         entries[index]->stage = Stage::waitingToCommit();
     }
 
+    publishResult(*entries[index]);
     return true;
 }
 
@@ -274,10 +290,38 @@ void ReorderBuffer::freeReservationStation(const RiscVOp& op) {
     availableReservationStations[op.functionalUnit()]++;
 }
 
-void ReorderBuffer::removeRegisterMappingForDestination(const RiscVOp& op) {
-    if (auto dst = op.dst()) {
-        Register dstReg = dst->asReg();
-        registerMapping.erase(dstReg.toString());
+std::optional<std::size_t> ReorderBuffer::pendingRegisterProducer(const std::string& reg) const {
+    const auto mapping = registerMapping.find(reg);
+    return mapping == registerMapping.end() ? std::nullopt
+                                            : std::optional{mapping->second};
+}
+
+std::optional<std::size_t> ReorderBuffer::producerFor(const Operand& operand) const {
+    if (const auto reg = operand.depReg()) {
+        return pendingRegisterProducer(reg->toString());
+    }
+    return std::nullopt;
+}
+
+void ReorderBuffer::publishResult(const ReorderBufferEntry& producer) {
+    const auto dst = producer.op.dst();
+    if (!dst) {
+        return;
+    }
+
+    const auto tag = producer.issuedIndex;
+    const auto mapping = registerMapping.find(dst->asReg().toString());
+    if (mapping != registerMapping.end() && mapping->second == tag) {
+        registerMapping.erase(mapping);
+    }
+
+    for (auto& entry : entries) {
+        if (entry && entry->src1Producer == tag) {
+            entry->src1Producer.reset();
+        }
+        if (entry && entry->src2Producer == tag) {
+            entry->src2Producer.reset();
+        }
     }
 }
 
@@ -329,44 +373,29 @@ void ReorderBuffer::tick(std::uint64_t /*cycle*/) {
             entries[index]->stage = Stage::waitingToCommit();
         }
 
-        removeRegisterMappingForDestination(op);
+        publishResult(*entries[index]);
         wroteToCdb = true;
     }
 
-    // 4. MemAccess stage: only one memory access per cycle.
-    bool alreadyAccessedMemory = false;
-
+    // 4. MemAccess: use one port and let stores update memory in program order.
     for (const auto& [index, op] : getAllInStage(Stage::memAccess())) {
-        if (auto address = op.addr()) {
-            if (addressesStored.find(*address) != addressesStored.end()) {
+        const auto address = *op.addr();
+        if (op.isStore()) {
+            if (alreadyCommitted || !allPreviousCommitted(index)) {
+                continue;
+            }
+            addressesStored.insert(address);
+            entries[index]->stage = Stage::commit();
+            alreadyCommitted = true;
+        } else {
+            if (hasOlderStoreAt(index, address)) {
                 dataMemoryConflictDelays++;
                 continue;
             }
-
-            if (op.isLoad()) {
-                addressesLoaded.insert(*address);
-            } else {
-                addressesStored.insert(*address);
-            }
-        }
-
-        if (!alreadyAccessedMemory) {
+            addressesLoaded.insert(address);
             entries[index]->stage = Stage::writeBack();
-            alreadyAccessedMemory = true;
         }
-    }
-
-    // Extra CDB pass after memory, matching the structure of the Rust version.
-    for (const auto& [index, op] : getAllInStage(Stage::writeBack())) {
-        (void)index;
-
-        if (wroteToCdb) {
-            continue;
-        }
-
-        if (!op.addr()) {
-            removeRegisterMappingForDestination(op);
-        }
+        break;
     }
 
     // 5. Execute stage: decrement execution cycles and move finished instructions.
@@ -409,47 +438,25 @@ void ReorderBuffer::tick(std::uint64_t /*cycle*/) {
 
     // 6. Issue stage: wait for RAW dependencies, then start execution.
     for (const auto& [index, op] : getAllInStage(Stage::issue())) {
-        bool blockedByDependency = false;
-
-        if (auto src1 = op.src1().depReg()) {
-            if (auto dst = op.dst()) {
-                if (src1->toString() != dst->asReg().toString() &&
-                    registerMapping.find(src1->toString()) != registerMapping.end()) {
-                    trueDependenceDelays++;
-                    blockedByDependency = true;
-                }
-            }
-        }
-
-        if (!blockedByDependency) {
-            if (auto src2 = op.src2().depReg()) {
-                if (auto dst = op.dst()) {
-                    if (src2->toString() != dst->asReg().toString() &&
-                        registerMapping.find(src2->toString()) != registerMapping.end()) {
-                        trueDependenceDelays++;
-                        blockedByDependency = true;
-                    }
-                }
-            }
-        }
-
-        if (blockedByDependency) {
+        const auto& entry = *entries[index];
+        if (entry.src1Producer || entry.src2Producer) {
+            trueDependenceDelays++;
             continue;
         }
 
         entries[index]->stage = Stage::execute(latencyFor(op));
     }
 
-    // Final CDB clean-up pass, matching the original Rust structure.
-    for (const auto& [index, op] : getAllInStage(Stage::writeBack())) {
-        (void)index;
+}
 
-        if (wroteToCdb) {
-            continue;
+std::pair<std::optional<std::size_t>, std::optional<std::size_t>>
+ReorderBuffer::pendingProducers(std::size_t issuedIndex) const {
+    for (const auto& entry : entries) {
+        if (entry && entry->issuedIndex == issuedIndex) {
+            return {entry->src1Producer, entry->src2Producer};
         }
-
-        removeRegisterMappingForDestination(op);
     }
+    return {};
 }
 
 std::size_t ReorderBuffer::usedEntries() const {

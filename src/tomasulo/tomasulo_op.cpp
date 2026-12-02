@@ -321,7 +321,7 @@ FunctionalUnit RiscVOp::functionalUnit() const {
 }
 
 bool RiscVOp::accessesMemory() const {
-    return isLoad();
+    return isDataTransfer();
 }
 
 bool RiscVOp::writesBack() const {

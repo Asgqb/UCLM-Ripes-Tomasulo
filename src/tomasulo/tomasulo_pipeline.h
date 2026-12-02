@@ -45,6 +45,8 @@ struct ReorderBufferEntry {
     std::size_t issuedIndex;
     RiscVOp op;
     Stage stage;
+    std::optional<std::size_t> src1Producer;
+    std::optional<std::size_t> src2Producer;
 };
 
 class ReorderBuffer {
@@ -60,6 +62,9 @@ public:
 
     std::vector<std::tuple<std::size_t, RiscVOp, Stage>> getStages() const;
 
+    std::pair<std::optional<std::size_t>, std::optional<std::size_t>>
+    pendingProducers(std::size_t issuedIndex) const;
+    std::optional<std::size_t> pendingRegisterProducer(const std::string& reg) const;
     std::size_t usedEntries() const;
     std::size_t totalEntries() const;
     std::size_t committedEntries() const;
@@ -78,7 +83,7 @@ public:
 private:
     Config config;
 
-    std::map<std::string, std::uint64_t> registerMapping;
+    std::map<std::string, std::size_t> registerMapping;
 
     std::set<std::uint64_t> addressesStored;
     std::set<std::uint64_t> addressesLoaded;
@@ -101,8 +106,10 @@ private:
 
 private:
     bool allPreviousCommitted(std::size_t index) const;
+    bool hasOlderStoreAt(std::size_t index, std::uint64_t address) const;
     void freeReservationStation(const RiscVOp& op);
-    void removeRegisterMappingForDestination(const RiscVOp& op);
+    std::optional<std::size_t> producerFor(const Operand& operand) const;
+    void publishResult(const ReorderBufferEntry& producer);
 };
 
 std::ostream& operator<<(std::ostream& os, const Stage& stage);

@@ -265,6 +265,7 @@ TomasuloEngine::buildReservationStations() const {
 
   const auto stages = m_reorderBuffer->getStages();
 
+  std::unordered_map<std::size_t, QString> stationNames;
   int addStation = 0;
   int multStation = 0;
   int loadStation = 0;
@@ -302,21 +303,31 @@ TomasuloEngine::buildReservationStations() const {
     station.vj = operandText(op.src1());
     station.vk = operandText(op.src2());
 
-    if (stage.kind == StageKind::Issue) {
-      station.qj = "waiting";
-      station.qk = "waiting";
-    } else {
-      station.qj = "";
-      station.qk = "";
-    }
-
     if (auto address = op.addr()) {
       station.address = QString::number(*address);
     } else {
       station.address = stageText(stage);
     }
 
+    stationNames.emplace(instructionNum, station.name);
     result.push_back(station);
+  }
+
+  const auto producerName = [&](std::optional<std::size_t> producer) {
+    if (producer) {
+      const auto station = stationNames.find(*producer);
+      if (station != stationNames.end()) {
+        return station->second;
+      }
+    }
+    return QString{};
+  };
+
+  for (std::size_t i = 0; i < stages.size(); ++i) {
+    const auto [src1, src2] =
+        m_reorderBuffer->pendingProducers(std::get<0>(stages[i]));
+    result[i].qj = producerName(src1);
+    result[i].qk = producerName(src2);
   }
 
   return result;
@@ -388,12 +399,6 @@ TomasuloEngine::buildRegisters() const {
     for (const auto &[instructionNum, op, stage] : stages) {
       const QString stationName = stationNameForOp(op);
 
-      if (stage.kind == StageKind::WaitingToCommit ||
-          stage.kind == StageKind::Commit ||
-          stage.kind == StageKind::WriteBack) {
-        continue;
-      }
-
       const auto dst = op.dst();
 
       if (!dst) {
@@ -403,7 +408,10 @@ TomasuloEngine::buildRegisters() const {
       try {
         const Register reg = dst->asReg();
         addRegisterToOrder(reg);
-        qiByRegister[reg.toString()] = stationName;
+        const auto name = reg.toString();
+        if (m_reorderBuffer->pendingRegisterProducer(name) == instructionNum) {
+          qiByRegister.emplace(name, stationName);
+        }
       } catch (...) {
       }
     }
