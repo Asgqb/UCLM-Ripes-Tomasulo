@@ -49,7 +49,7 @@ static QString detectRegisterPrefix(
 static void fillRegisterTable(QTableWidget *table,
                               const QMap<QString, QString> &qiByRegister,
                               const QString &prefix, int firstRegister,
-                              int columnCount, int step) {
+                              int columnCount) {
   table->clear();
   table->setRowCount(1);
   table->setColumnCount(columnCount);
@@ -58,7 +58,7 @@ static void fillRegisterTable(QTableWidget *table,
   QStringList headers;
 
   for (int col = 0; col < columnCount; ++col) {
-    const int regNumber = firstRegister + col * step;
+    const int regNumber = firstRegister + col;
     const QString regName = prefix + QString::number(regNumber);
 
     headers << regName;
@@ -164,20 +164,11 @@ void TomasuloWidget::setupReservationStationsTable() {
 
 void TomasuloWidget::setupRegisterResultTables() {
   m_registerResultTable1 = new QTableWidget(this);
-  m_registerResultTable1->setColumnCount(8);
-  m_registerResultTable1->setRowCount(1);
-  m_registerResultTable1->setHorizontalHeaderLabels(
-      {"F0", "F2", "F4", "F6", "F8", "F10", "F12", "F14"});
-  m_registerResultTable1->setVerticalHeaderLabels({"Qi"});
   configureCompactRegisterTable(m_registerResultTable1);
 
   m_registerResultTable2 = new QTableWidget(this);
-  m_registerResultTable2->setColumnCount(8);
-  m_registerResultTable2->setRowCount(1);
-  m_registerResultTable2->setHorizontalHeaderLabels(
-      {"F16", "F18", "F20", "F22", "F24", "F26", "F28", "F30"});
-  m_registerResultTable2->setVerticalHeaderLabels({"Qi"});
   configureCompactRegisterTable(m_registerResultTable2);
+  clearRegisterTables();
 }
 
 void TomasuloWidget::configureTable(QTableWidget *table, int rowHeight) {
@@ -370,8 +361,8 @@ bool TomasuloWidget::isFinished() const {
 void TomasuloWidget::clearRegisterTables() {
   QMap<QString, QString> emptyValues;
 
-  fillRegisterTable(m_registerResultTable1, emptyValues, "F", 0, 8, 2);
-  fillRegisterTable(m_registerResultTable2, emptyValues, "F", 16, 8, 2);
+  fillRegisterTable(m_registerResultTable1, emptyValues, "F", 0, 16);
+  fillRegisterTable(m_registerResultTable2, emptyValues, "F", 16, 16);
 }
 
 void TomasuloWidget::loadSnapshot(
@@ -418,13 +409,8 @@ void TomasuloWidget::loadSnapshot(
 
   const QString prefix = detectRegisterPrefix(snapshot.registers);
 
-  if (prefix == "X") {
-    fillRegisterTable(m_registerResultTable1, qiByRegister, "X", 0, 16, 1);
-    fillRegisterTable(m_registerResultTable2, qiByRegister, "X", 16, 16, 1);
-  } else {
-    fillRegisterTable(m_registerResultTable1, qiByRegister, "F", 0, 8, 2);
-    fillRegisterTable(m_registerResultTable2, qiByRegister, "F", 16, 8, 2);
-  }
+  fillRegisterTable(m_registerResultTable1, qiByRegister, prefix, 0, 16);
+  fillRegisterTable(m_registerResultTable2, qiByRegister, prefix, 16, 16);
 
   m_registerResultTable2->setVisible(true);
 

@@ -95,6 +95,10 @@ std::uint64_t ReorderBuffer::latencyFor(const RiscVOp& op) const {
         return config.fp_mul_buffer_latency;
     }
 
+    if (op.kind == RiscVOpKind::FloatSub) {
+        return config.fp_sub_buffer_latency;
+    }
+
     if (op.isFpAdd()) {
         return config.fp_add_buffer_latency;
     }
